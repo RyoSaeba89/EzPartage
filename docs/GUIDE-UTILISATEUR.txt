@@ -1,0 +1,109 @@
+EzPartage - mode d'emploi
+=========================
+
+A quoi ca sert
+--------------
+Rendre un dossier de votre ordinateur consultable depuis un autre
+appareil (PC, telephone, tablette) connecte au MEME reseau, c'est a
+dire a la meme box internet ou au meme wifi.
+
+L'autre appareil n'a rien a installer : il ouvre simplement une
+adresse dans son navigateur. Vous non plus n'avez rien a installer :
+tout est dans le fichier "EzPartage.exe".
+
+
+ETAPE 1 - Placer le programme
+-----------------------------
+Deplacez "EzPartage.exe" DANS le dossier que vous voulez partager.
+Le programme partage automatiquement le dossier ou il se trouve.
+
+(Vous pouvez aussi cliquer sur "Changer..." dans la fenetre pour
+choisir un autre dossier.)
+
+
+ETAPE 2 - Lancer
+----------------
+Double-cliquez sur "EzPartage.exe".
+
+Deux messages Windows peuvent apparaitre la premiere fois :
+
+  1. Ecran bleu "Windows a protege votre ordinateur"
+     -> cliquez sur "Informations complementaires"
+     -> puis sur "Executer quand meme"
+     (c'est normal : le programme n'est pas signe electroniquement)
+
+  2. "Voulez-vous autoriser cette application a apporter des
+     modifications a votre appareil ?"
+     -> cliquez sur "Oui"
+     C'est indispensable : c'est ce qui permet a EzPartage d'ouvrir
+     puis de REFERMER tout seul le passage dans le pare-feu.
+     Cette autorisation est demandee une seule fois, au lancement.
+
+
+ETAPE 3 - Partager
+------------------
+Cliquez sur le grand bouton vert DEMARRER LE PARTAGE.
+
+Une adresse s'affiche en vert, du type :  http://192.168.1.42:8000
+
+Tapez cette adresse dans le navigateur de l'autre appareil
+(Chrome, Edge, Safari...). La liste des fichiers apparait, il n'y a
+plus qu'a cliquer dessus pour les ouvrir ou les telecharger.
+
+Le bouton "Copier l'adresse" est pratique pour l'envoyer par message.
+Le bouton "Tester ici" ouvre le partage sur votre propre ordinateur,
+pour verifier que tout va bien.
+
+
+ETAPE 4 - Arreter
+-----------------
+Cliquez sur ARRETER LE PARTAGE, ou fermez simplement la fenetre.
+Tout se referme immediatement. Il n'y a rien a nettoyer ensuite.
+
+
+LE VOYANT
+---------
+En bas de la fenetre, un point de couleur indique l'etat :
+
+  ROUGE - Port ferme
+          Rien n'est partage, personne ne peut acceder a vos fichiers.
+
+  VERT  - Port ouvert
+          Le partage est actif, les appareils du reseau peuvent voir
+          et telecharger le contenu du dossier.
+
+Le passage au vert et le retour au rouge sont automatiques : vous
+n'avez aucun reglage a faire.
+
+Le voyant repasse au rouge dans tous les cas : bouton ARRETER,
+fermeture de la fenetre, fermeture forcee par le gestionnaire des
+taches, ou meme plantage du programme.
+
+
+A SAVOIR - important
+--------------------
+Quand le voyant est VERT, TOUT le contenu du dossier est visible et
+telechargeable par n'importe quel appareil du reseau, sans mot de
+passe.
+
+  - A la maison ou au bureau, sur un reseau de confiance : pas de
+    souci.
+  - Sur un wifi public (hotel, cafe, aeroport, gare) : a eviter.
+
+Ne mettez donc dans ce dossier que ce que vous acceptez de partager.
+
+Le cadre "Activite" affiche en direct chaque appareil qui telecharge
+un fichier : vous voyez ce qui se passe.
+
+
+EN CAS DE PROBLEME
+------------------
+"L'autre appareil n'arrive pas a se connecter"
+  -> Verifiez que le voyant est bien VERT.
+  -> Verifiez que les deux appareils sont sur le meme wifi.
+  -> Si le voyant reste rouge alors que le partage tourne, fermez
+     EzPartage et relancez-le en repondant bien "Oui" a la demande
+     d'autorisation Windows.
+
+"L'adresse ne fonctionne pas"
+  -> Recopiez-la exactement, en incluant le ":8000" a la fin.

@@ -1,0 +1,13 @@
+# Binaires produits par le build (publies comme assets de release)
+*.exe
+*.zip
+
+# Artefacts PyInstaller
+.build/
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
