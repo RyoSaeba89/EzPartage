@@ -10,21 +10,31 @@ partage et referme dans tous les cas de figure --
   * plantage / exception        -> atexit
   * fermeture forcee (kill)     -> processus veilleur detache
   * coupure de courant          -> balayage des regles orphelines au lancement
+
+Deux options de telechargement ZIP, decochees par defaut, sont proposees
+uniquement si le dossier partage s'y prete (contenu present, sous-dossiers
+presents) : archive du dossier complet, archive de chaque sous-dossier.
 """
 
 import atexit
 import ctypes
 import functools
+import html
 import http.server
+import io
 import ipaddress
 import os
 import queue
+import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
+import urllib.parse
 import webbrowser
+import zipfile
 from datetime import datetime
 
 import tkinter as tk
@@ -33,6 +43,10 @@ from tkinter import filedialog, messagebox, ttk
 APP_NAME = "EzPartage"
 RULE_PREFIX = "EzPartage"
 PORT_RANGE = range(8000, 8021)
+
+# Prefixe d'URL reserve aux archives : volontairement improbable pour ne pas
+# masquer un vrai sous-dossier du partage.
+ZIP_PREFIX = "/__ezpartage-zip__/"
 
 GREEN = "#1f8b4c"
 GREEN_DARK = "#166b3a"
@@ -233,20 +247,290 @@ class Firewall:
 
 
 # --------------------------------------------------------------------------
+# Inspection du dossier partage
+# --------------------------------------------------------------------------
+
+def scan_content(directory):
+    """(contient quelque chose, contient au moins un sous-dossier).
+
+    Sert a n'activer une option ZIP que si elle a un sens pour ce dossier.
+    """
+    has_any = False
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                has_any = True
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        return True, True     # inutile d'aller plus loin
+                except OSError:
+                    continue
+    except OSError:
+        return False, False
+    return has_any, False
+
+
+def human_size(size):
+    """Taille de fichier lisible, pour la page consultee sur l'autre appareil."""
+    if size < 1024:
+        return f"{size} o"
+    value = float(size)
+    for unit in ("Ko", "Mo", "Go"):
+        value /= 1024
+        if value < 1024 or unit == "Go":
+            break
+    return f"{value:.1f} {unit}"
+
+
+# --------------------------------------------------------------------------
 # Serveur
 # --------------------------------------------------------------------------
 
-class LoggingHandler(http.server.SimpleHTTPRequestHandler):
-    """Handler qui renvoie ses logs vers l'interface au lieu de stderr."""
+LISTING_STYLE = """
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 24px 16px 48px; background: #f4f4f4;
+       font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+       color: #333; }
+main { max-width: 760px; margin: 0 auto; }
+h1 { margin: 0 0 4px; font-size: 20px; color: #1f8b4c; word-break: break-word; }
+p.hint { margin: 0 0 18px; font-size: 13px; color: #8a8a8a; }
+a.zip-all { display: inline-block; margin: 0 0 18px; padding: 10px 16px;
+            background: #1f8b4c; color: #fff; border-radius: 6px;
+            text-decoration: none; font-weight: 600; font-size: 14px; }
+a.zip-all:hover { background: #166b3a; }
+ul { list-style: none; margin: 0; padding: 0; background: #fff;
+     border-radius: 6px; overflow: hidden; }
+li { display: flex; align-items: center; gap: 10px; padding: 11px 14px;
+     border-bottom: 1px solid #ececec; }
+li:last-child { border-bottom: none; }
+li .icon { flex: none; width: 18px; text-align: center; }
+li a.name { flex: 1 1 auto; color: #1a1a1a; text-decoration: none;
+            word-break: break-word; }
+li a.name:hover { text-decoration: underline; }
+li .size { flex: none; font-size: 12px; color: #8a8a8a; }
+li a.zip { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .5px;
+           color: #1f8b4c; border: 1px solid #1f8b4c; border-radius: 4px;
+           padding: 2px 7px; text-decoration: none; }
+li a.zip:hover { background: #1f8b4c; color: #fff; }
+footer { margin-top: 22px; font-size: 12px; color: #8a8a8a; text-align: center; }
+"""
+
+
+class ShareHandler(http.server.SimpleHTTPRequestHandler):
+    """Lecture seule : listing maison, telechargement, archives ZIP a la volee.
+
+    Les logs partent vers l'interface au lieu de stderr.
+    """
 
     log_queue = None
+    server_version = APP_NAME
+    sys_version = ""
+
+    def __init__(self, *args, zip_root=False, zip_subdirs=False, **kwargs):
+        # Poses avant super() : la requete est traitee pendant __init__.
+        self.zip_root = zip_root
+        self.zip_subdirs = zip_subdirs
+        super().__init__(*args, **kwargs)
+
+    # -- routage -----------------------------------------------------------
+
+    def _is_zip_request(self):
+        path = self.path.split("?", 1)[0]
+        return path.startswith(ZIP_PREFIX) or path == ZIP_PREFIX.rstrip("/")
+
+    def do_GET(self):
+        if self._is_zip_request():
+            self._serve_zip(body=True)
+            return
+        super().do_GET()
+
+    def do_HEAD(self):
+        if self._is_zip_request():
+            self._serve_zip(body=False)
+            return
+        super().do_HEAD()
+
+    # -- archives ZIP ------------------------------------------------------
+
+    def _zip_folder(self):
+        """Dossier vise par une requete ZIP, ou None si hors partage / refuse."""
+        path = self.path.split("?", 1)[0].split("#", 1)[0]
+        relative = path[len(ZIP_PREFIX):] if path.startswith(ZIP_PREFIX) else ""
+        folder = os.path.realpath(self.translate_path("/" + relative))
+        root = os.path.realpath(self.directory)
+        if not os.path.isdir(folder):
+            return None
+        if folder == root:
+            return folder if self.zip_root else None
+        if not folder.startswith(root + os.sep):
+            return None
+        return folder if self.zip_subdirs else None
+
+    @staticmethod
+    def _write_zip(folder, base, stream):
+        """Archive le dossier dans stream ; les fichiers illisibles sont sautes."""
+        with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
+            for current, dirs, files in os.walk(folder):
+                dirs.sort()
+                files.sort()
+                relative = os.path.relpath(current, folder)
+                inside = base if relative == "." else os.path.join(base, relative)
+                if not dirs and not files:
+                    archive.writestr(inside.replace("\\", "/") + "/", "")
+                    continue
+                for name in files:
+                    try:
+                        archive.write(os.path.join(current, name),
+                                      os.path.join(inside, name))
+                    except (OSError, ValueError):
+                        continue
+
+    @staticmethod
+    def _attachment(filename):
+        """En-tete Content-Disposition acceptant les accents (RFC 6266)."""
+        fallback = filename.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        return (f'attachment; filename="{fallback}"; '
+                f"filename*=UTF-8''{urllib.parse.quote(filename)}")
+
+    def _serve_zip(self, body=True):
+        folder = self._zip_folder()
+        if folder is None:
+            self.send_error(404, "Archive indisponible")
+            return
+        name = os.path.basename(folder.rstrip("\\/")) or APP_NAME
+
+        # Fichier temporaire plutot que memoire : un dossier partage peut peser
+        # plusieurs Go, et cela donne un Content-Length exact (barre de
+        # progression cote navigateur).
+        try:
+            archive = tempfile.TemporaryFile()
+        except OSError:
+            self.send_error(500, "Archive impossible a preparer")
+            return
+        with archive:
+            try:
+                self._write_zip(folder, name, archive)
+                size = archive.seek(0, os.SEEK_END)
+                archive.seek(0)
+            except (OSError, ValueError):
+                self.send_error(500, "Archive impossible a preparer")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", self._attachment(name + ".zip"))
+            self.end_headers()
+            if body:
+                try:
+                    shutil.copyfileobj(archive, self.wfile, 64 * 1024)
+                except OSError:          # navigateur parti en cours de route
+                    self.close_connection = True
+
+    # -- listing -----------------------------------------------------------
+
+    def list_directory(self, path):
+        try:
+            with os.scandir(path) as scan:
+                entries = sorted(scan, key=self._sort_key)
+        except OSError:
+            self.send_error(403, "Dossier illisible")
+            return None
+        page = self._listing_page(path, entries).encode("utf-8", "replace")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(page)))
+        self.end_headers()
+        return io.BytesIO(page)
+
+    @staticmethod
+    def _sort_key(entry):
+        """Dossiers d'abord, puis ordre alphabetique insensible a la casse."""
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        return (not is_dir, entry.name.lower())
+
+    def _listing_page(self, path, entries):
+        here = urllib.parse.unquote(self.path.split("?", 1)[0])
+        if not here.endswith("/"):
+            here += "/"
+        title = os.path.basename(path.rstrip("\\/")) or APP_NAME
+
+        rows = []
+        if here != "/":
+            rows.append('<li><span class="icon">&#8617;</span>'
+                        '<a class="name" href="..">Dossier parent</a></li>')
+        for entry in entries:
+            rows.append(self._listing_row(here, entry))
+
+        # Bouton d'archive du dossier affiche : racine ou sous-dossier selon
+        # les options cochees dans l'application.
+        button = ""
+        if self.zip_root if here == "/" else self.zip_subdirs:
+            href = ZIP_PREFIX + urllib.parse.quote(here.strip("/"))
+            label = ("Telecharger tout le dossier en ZIP" if here == "/"
+                     else "Telecharger ce dossier en ZIP")
+            button = f'<a class="zip-all" href="{html.escape(href)}">&#8681; {label}</a>'
+
+        body = "".join(rows) or '<li><span class="size">Dossier vide</span></li>'
+        return (
+            '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f"<title>{html.escape(title)} - {APP_NAME}</title>"
+            f"<style>{LISTING_STYLE}</style></head><body><main>"
+            f"<h1>{html.escape(title)}</h1>"
+            f'<p class="hint">{html.escape(here)}</p>'
+            f"{button}"
+            f"<ul>{body}</ul>"
+            f"<footer>{APP_NAME} - partage temporaire en lecture seule</footer>"
+            "</main></body></html>"
+        )
+
+    def _listing_row(self, here, entry):
+        try:
+            is_dir = entry.is_dir()
+        except OSError:
+            is_dir = False
+        href = urllib.parse.quote(entry.name) + ("/" if is_dir else "")
+        icon = "&#128193;" if is_dir else "&#128196;"
+
+        detail = ""
+        if is_dir:
+            if self.zip_subdirs:
+                inside = here.strip("/")
+                inside = f"{inside}/{entry.name}" if inside else entry.name
+                target = ZIP_PREFIX + urllib.parse.quote(inside)
+                detail = f'<a class="zip" href="{html.escape(target)}">ZIP</a>'
+        else:
+            try:
+                detail = f'<span class="size">{human_size(entry.stat().st_size)}</span>'
+            except OSError:
+                detail = ""
+
+        return (f'<li><span class="icon">{icon}</span>'
+                f'<a class="name" href="{html.escape(href)}">{html.escape(entry.name)}</a>'
+                f'{detail}</li>')
+
+    # -- journal -----------------------------------------------------------
+
+    def log_request(self, code="-", size="-"):
+        if ShareHandler.log_queue is None:
+            return
+        target = urllib.parse.unquote(getattr(self, "path", "?").split("?", 1)[0])
+        if target.startswith(ZIP_PREFIX.rstrip("/")):
+            inside = target[len(ZIP_PREFIX):].strip("/")
+            name = inside.split("/")[-1] if inside else "tout le dossier"
+            target, verb = f"l'archive ZIP de {name}", "a telecharge"
+        else:
+            verb = "a ouvert"
+        if not (isinstance(code, int) and code < 400):
+            verb = "n'a pas pu ouvrir"
+        ShareHandler.log_queue.put(f"{self.client_address[0]} {verb} {target}")
 
     def log_message(self, fmt, *args):
-        if LoggingHandler.log_queue is not None:
-            message = fmt % args
-            if isinstance(message, str) and '"' in message:
-                message = message.split('"')[1] if len(message.split('"')) > 1 else message
-            LoggingHandler.log_queue.put(f"{self.client_address[0]} a ouvert {message}")
+        pass
 
     def log_error(self, fmt, *args):
         pass
@@ -261,9 +545,10 @@ class ServerController:
     def running(self):
         return self.httpd is not None
 
-    def start(self, directory, port):
-        handler = functools.partial(LoggingHandler, directory=directory)
-        LoggingHandler.log_queue = self.log_queue
+    def start(self, directory, port, zip_root=False, zip_subdirs=False):
+        handler = functools.partial(ShareHandler, directory=directory,
+                                    zip_root=zip_root, zip_subdirs=zip_subdirs)
+        ShareHandler.log_queue = self.log_queue
         self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
@@ -302,6 +587,8 @@ class App(ttk.Frame):
 
         self.directory = tk.StringVar(value=app_directory())
         self.address = tk.StringVar(value="")
+        self.zip_root = tk.BooleanVar(value=False)      # decoche par defaut
+        self.zip_subdirs = tk.BooleanVar(value=False)   # decoche par defaut
 
         self._build()
         self._show_stopped()
@@ -341,6 +628,21 @@ class App(ttk.Frame):
         self.dir_label.grid(row=0, column=0, sticky="w")
         self.browse_btn = ttk.Button(step, text="Changer...", command=self.pick_directory)
         self.browse_btn.grid(row=0, column=1, sticky="e", padx=(10, 0))
+
+        # Options ZIP : proposees seulement si le dossier s'y prete
+        options = ttk.Frame(step)
+        options.grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.zip_root_check = ttk.Checkbutton(
+            options, variable=self.zip_root,
+            text="Proposer le telechargement du dossier complet en ZIP")
+        self.zip_root_check.grid(row=0, column=0, sticky="w")
+        self.zip_subdirs_check = ttk.Checkbutton(
+            options, variable=self.zip_subdirs,
+            text="Proposer le telechargement de chaque sous-dossier en ZIP")
+        self.zip_subdirs_check.grid(row=1, column=0, sticky="w")
+        self.zip_hint = ttk.Label(options, foreground=GREY, font=self._font(8),
+                                  wraplength=int(430 * self.scale), justify="left")
+        self.zip_hint.grid(row=2, column=0, sticky="w", padx=(20, 0))
         row += 1
 
         # Etape 2 : le bouton
@@ -386,7 +688,9 @@ class App(ttk.Frame):
         box.columnconfigure(0, weight=1)
         box.rowconfigure(0, weight=1)
         self.rowconfigure(row, weight=1)
-        self.log = tk.Text(box, height=6, wrap="none", state="disabled",
+        # width volontairement bas : sans cela les 80 colonnes par defaut
+        # imposeraient une largeur minimale de fenetre superflue.
+        self.log = tk.Text(box, height=6, width=40, wrap="none", state="disabled",
                            font=("Consolas", 9), background="#f4f4f4",
                            foreground="#333333", relief="flat", padx=6, pady=4)
         self.log.grid(row=0, column=0, sticky="nsew")
@@ -411,6 +715,33 @@ class App(ttk.Frame):
 
     # -- affichage d'etat --------------------------------------------------
 
+    def _refresh_zip_options(self):
+        """Active chaque option ZIP seulement si le dossier s'y prete.
+
+        Detection automatique a chaque changement de dossier : contenu present
+        pour l'archive complete, sous-dossier present pour les archives de
+        sous-dossiers. Une option desactivee est aussi decochee.
+        """
+        directory = self.directory.get()
+        if os.path.isdir(directory):
+            has_content, has_subdir = scan_content(directory)
+        else:
+            has_content = has_subdir = False
+
+        for check, allowed, variable in (
+                (self.zip_root_check, has_content, self.zip_root),
+                (self.zip_subdirs_check, has_subdir, self.zip_subdirs)):
+            check.state(["!disabled"] if allowed else ["disabled"])
+            if not allowed:
+                variable.set(False)
+
+        if not has_content:
+            self.zip_hint.configure(text="Ce dossier est vide : rien a archiver.")
+        elif not has_subdir:
+            self.zip_hint.configure(text="Aucun sous-dossier detecte dans ce dossier.")
+        else:
+            self.zip_hint.configure(text="")
+
     def _show_stopped(self):
         self.toggle_btn.configure(text="DEMARRER LE PARTAGE", background=GREEN,
                                   activebackground=GREEN_DARK)
@@ -419,6 +750,7 @@ class App(ttk.Frame):
         self.copy_btn.state(["disabled"])
         self.open_btn.state(["disabled"])
         self.browse_btn.state(["!disabled"])
+        self._refresh_zip_options()
         self.dot.configure(foreground=RED)
         self.light_label.configure(text="Port ferme", foreground=RED)
         self.light_hint.configure(
@@ -431,6 +763,9 @@ class App(ttk.Frame):
         self.copy_btn.state(["!disabled"])
         self.open_btn.state(["!disabled"])
         self.browse_btn.state(["disabled"])
+        # Les options sont lues au demarrage du serveur : figees pendant le partage
+        self.zip_root_check.state(["disabled"])
+        self.zip_subdirs_check.state(["disabled"])
         if self.firewall.rule:
             self.dot.configure(foreground=GREEN)
             self.light_label.configure(text="Port ouvert", foreground=GREEN)
@@ -452,6 +787,7 @@ class App(ttk.Frame):
                                          title="Choisir le dossier a partager")
         if chosen:
             self.directory.set(os.path.normpath(chosen))
+            self._refresh_zip_options()
 
     def toggle(self):
         if self.server.running:
@@ -472,9 +808,13 @@ class App(ttk.Frame):
                                            "Redemarrez-le puis reessayez.")
             return
 
+        # Le dossier a pu changer depuis le dernier scan : on verifie a nouveau
+        self._refresh_zip_options()
+        zip_root, zip_subdirs = self.zip_root.get(), self.zip_subdirs.get()
+
         self.firewall.open(port)          # ouverture automatique, sans question
         try:
-            self.server.start(directory, port)
+            self.server.start(directory, port, zip_root, zip_subdirs)
         except OSError as exc:
             self.firewall.close()
             messagebox.showerror(APP_NAME, f"Le partage n'a pas pu demarrer :\n{exc}")
@@ -484,6 +824,13 @@ class App(ttk.Frame):
         ip = get_lan_ip() or "127.0.0.1"
         self.address.set(f"http://{ip}:{port}")
         self._append(f"Partage demarre : {self.address.get()}")
+        if zip_root or zip_subdirs:
+            cibles = []
+            if zip_root:
+                cibles.append("dossier complet")
+            if zip_subdirs:
+                cibles.append("sous-dossiers")
+            self._append("Telechargement ZIP propose : " + " et ".join(cibles))
         self._show_running()
 
     def stop_sharing(self):
@@ -542,6 +889,101 @@ def enable_dpi_awareness():
         return 1.0
 
 
+def work_area(root, scale):
+    """Zone d'ecran reellement utilisable : (x, y, largeur, hauteur).
+
+    SPI_GETWORKAREA exclut la barre des taches ; a defaut on retire une marge
+    forfaitaire a la resolution brute rapportee par Tk.
+    """
+    if os.name == "nt":
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                        ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+        rect = RECT()
+        try:
+            if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0,
+                                                          ctypes.byref(rect), 0):
+                return (rect.left, rect.top,
+                        rect.right - rect.left, rect.bottom - rect.top)
+        except (AttributeError, OSError):
+            pass
+    return (0, 0, root.winfo_screenwidth(),
+            root.winfo_screenheight() - round(48 * scale))
+
+
+def window_decoration(scale):
+    """Place prise par le cadre et la barre de titre : (largeur, hauteur).
+
+    Tk raisonne en zone client alors que la fenetre posee sur le bureau inclut
+    sa decoration : sans cette correction elle passe sous la barre des taches.
+    """
+    if os.name == "nt":
+        try:
+            metric = ctypes.windll.user32.GetSystemMetrics
+            caption = metric(4)                      # SM_CYCAPTION
+            border = metric(32) + metric(92)         # SM_CXFRAME + SM_CXPADDEDBORDER
+            frame = metric(33) + metric(92)          # SM_CYFRAME + SM_CXPADDEDBORDER
+            if caption > 0 and border >= 0:
+                return 2 * border, caption + 2 * frame
+        except (AttributeError, OSError):
+            pass
+    return round(16 * scale), round(40 * scale)
+
+
+def window_layout(area, scale, content=(0, 0), decoration=(0, 0)):
+    """Taille, position et taille minimale de la fenetre pour cet ecran.
+
+    Renvoie (largeur, hauteur, x, y, largeur mini, hauteur mini), en zone
+    client comme les attend Tk. Sur un petit portable la fenetre se resserre
+    pour rester entierement visible ; sur un grand ecran elle profite de la
+    place disponible. `content` est la place reclamee par l'interface : elle
+    sert de plancher tant que l'ecran le permet, pour ne jamais rogner les
+    libelles. Les autres bornes sont exprimees en pixels logiques, multipliees
+    par le facteur DPI.
+    """
+    left, top, width, height = area
+    need_w, need_h = content
+    frame_w, frame_h = decoration
+    margin = round(40 * scale)
+
+    # Espace client reellement disponible, decoration deduite
+    free_w, free_h = max(width - frame_w, 1), max(height - frame_h, 1)
+
+    def dimension(ideal, low, high, needed, available):
+        # Le besoin de l'interface prime sur les bornes esthetiques...
+        size = min(max(ideal, low, needed), max(high, needed))
+        # ...et l'ecran prime sur tout : la marge de confort saute avant que la
+        # fenetre ne deborde de la zone visible.
+        return min(max(min(size, available - margin), needed), available)
+
+    # Hauteur : proportion de l'ecran, largeur : ratio agreable pour un
+    # empilement vertical.
+    target_h = dimension(round(free_h * 0.72), round(620 * scale),
+                         round(900 * scale), need_h, free_h)
+    target_w = dimension(round(target_h * 0.8), round(520 * scale),
+                         round(760 * scale), need_w, free_w)
+
+    # Plafonnee a la taille reelle : sinon la fenetre serait impossible a
+    # reduire sur un ecran plus petit que son contenu.
+    min_w = min(max(round(520 * scale), need_w), target_w)
+    min_h = min(max(round(620 * scale), need_h), target_h)
+
+    # geometry() place le coin de la fenetre decoration comprise
+    x = left + max((width - target_w - frame_w) // 2, 0)
+    y = top + max((height - target_h - frame_h) // 3, 0)   # un peu au-dessus du centre
+    return target_w, target_h, x, y, min_w, min_h
+
+
+def fit_to_screen(root, scale):
+    """Dimensionne et centre la fenetre selon la resolution du poste."""
+    root.update_idletasks()      # fige la place reclamee par l'interface
+    content = (root.winfo_reqwidth(), root.winfo_reqheight())
+    width, height, x, y, min_w, min_h = window_layout(
+        work_area(root, scale), scale, content, window_decoration(scale))
+    root.minsize(min_w, min_h)
+    root.geometry(f"{width}x{height}+{x}+{y}")
+
+
 def bring_to_front(root):
     """Place la fenetre au premier plan.
 
@@ -575,8 +1017,6 @@ def main():
     root = tk.Tk()
     root.title(APP_NAME)
     root.tk.call("tk", "scaling", scale * 96.0 / 72.0)
-    root.geometry(f"{round(560 * scale)}x{round(700 * scale)}")
-    root.minsize(round(520 * scale), round(620 * scale))
     icon = resource_path("EzPartage.ico")
     if os.path.exists(icon):
         try:
@@ -588,6 +1028,9 @@ def main():
     except tk.TclError:
         pass
     App(root, scale)
+    # Apres la construction : la fenetre est dimensionnee en connaissant a la
+    # fois la resolution de l'ecran et la place reclamee par l'interface.
+    fit_to_screen(root, scale)
     root.after(100, lambda: bring_to_front(root))
     root.mainloop()
 

@@ -11,6 +11,10 @@ L'autre appareil n'a rien a installer : il ouvre simplement une
 adresse dans son navigateur. Vous non plus n'avez rien a installer :
 tout est dans le fichier "EzPartage.exe".
 
+Vous pouvez aussi, si vous le souhaitez, proposer le telechargement
+d'un dossier entier d'un seul coup, sous forme de fichier ZIP
+(voir "TELECHARGER UN DOSSIER ENTIER" plus bas).
+
 
 ETAPE 1 - Placer le programme
 -----------------------------
@@ -38,6 +42,36 @@ Deux messages Windows peuvent apparaitre la premiere fois :
      C'est indispensable : c'est ce qui permet a EzPartage d'ouvrir
      puis de REFERMER tout seul le passage dans le pare-feu.
      Cette autorisation est demandee une seule fois, au lancement.
+
+
+TELECHARGER UN DOSSIER ENTIER (option)
+--------------------------------------
+Par defaut, la personne en face telecharge les fichiers un par un.
+Si vous voulez lui permettre de tout recuperer d'un seul clic,
+cochez, AVANT de demarrer le partage, l'une des deux cases situees
+sous le nom du dossier :
+
+  [ ] Proposer le telechargement du dossier complet en ZIP
+      -> un gros bouton apparait en haut de la page : il envoie
+         tout le dossier dans un seul fichier .zip
+
+  [ ] Proposer le telechargement de chaque sous-dossier en ZIP
+      -> un petit lien "ZIP" apparait a cote de chaque sous-dossier
+
+Les deux cases sont decochees au depart : tant que vous n'y touchez
+pas, rien ne change.
+
+Une case grisee signifie qu'elle ne sert a rien pour ce dossier :
+soit le dossier est vide, soit il ne contient aucun sous-dossier.
+EzPartage le detecte tout seul a chaque fois que vous changez de
+dossier.
+
+Ces cases ne sont plus modifiables pendant le partage. Pour changer
+d'avis : ARRETER LE PARTAGE, cocher ou decocher, puis redemarrer.
+
+A savoir : le fichier ZIP est prepare au moment du clic. Sur un tres
+gros dossier, le telechargement met quelques instants a demarrer,
+c'est normal.
 
 
 ETAPE 3 - Partager

@@ -4,8 +4,9 @@ Partage temporaire d'un dossier Windows vers les appareils du réseau local, via
 un serveur HTTP et une interface graphique réduite à un seul bouton.
 
 L'appareil qui consulte n'a rien à installer : il ouvre une adresse dans son
-navigateur. Le poste qui partage n'a rien à installer non plus — l'exécutable
-embarque Python.
+navigateur, parcourt le dossier et peut, en option, en récupérer une archive
+ZIP. Le poste qui partage n'a rien à installer non plus — l'exécutable embarque
+Python.
 
 | À l'arrêt | En partage |
 |---|---|
@@ -75,6 +76,60 @@ explique que le pare-feu bloquera les autres appareils.
 
 ---
 
+## Téléchargement en ZIP
+
+Deux options indépendantes, **décochées par défaut**, dans l'étape 1 de
+l'interface :
+
+| Option | Effet sur la page consultée |
+|---|---|
+| *Proposer le téléchargement du dossier complet en ZIP* | un bouton en haut de la racine renvoie tout le dossier en une archive |
+| *Proposer le téléchargement de chaque sous-dossier en ZIP* | un lien `ZIP` en face de chaque sous-dossier, et un bouton en haut de chaque sous-dossier ouvert |
+
+Rien n'est proposé tant que rien n'est coché : le comportement par défaut reste
+la simple navigation fichier par fichier.
+
+### Détection automatique
+
+`scan_content()` inspecte le dossier à chaque changement de sélection et au
+démarrage du partage, puis active ou grise chaque case selon ce qu'il trouve.
+Une case grisée est aussi décochée, pour qu'aucune option inapplicable ne reste
+armée.
+
+| Contenu du dossier | Archive complète | Archives des sous-dossiers |
+|---|---|---|
+| vide | grisée — « Ce dossier est vide : rien à archiver. » | grisée |
+| fichiers seulement | disponible | grisée — « Aucun sous-dossier détecté dans ce dossier. » |
+| fichiers et sous-dossiers | disponible | disponible |
+
+Les deux cases sont figées pendant le partage : les options sont lues au
+démarrage du serveur, comme le dossier lui-même.
+
+### Génération
+
+Les archives sont produites à la demande sous le préfixe d'URL réservé
+`/__ezpartage-zip__/`, suivi du chemin du dossier visé (vide pour la racine).
+
+- Écriture dans un `tempfile.TemporaryFile` plutôt qu'en mémoire : un dossier
+  partagé peut peser plusieurs gigaoctets, et cela permet d'annoncer un
+  `Content-Length` exact, donc une barre de progression côté navigateur.
+- Compression `ZIP_DEFLATED`, arborescence préservée sous un dossier racine
+  portant le nom du dossier partagé, dossiers vides inclus.
+- Un fichier verrouillé ou illisible est ignoré plutôt que de faire échouer
+  toute l'archive.
+- `Content-Disposition` en double forme (ASCII + `filename*=UTF-8''`) pour que
+  les noms accentués arrivent intacts.
+
+### Garde-fous
+
+- Le chemin demandé passe par `translate_path()` puis est vérifié par
+  `realpath()` : une archive ne peut jamais désigner un dossier situé hors du
+  partage (`/__ezpartage-zip__/../..` → 404).
+- Une archive dont l'option n'est pas cochée est refusée côté serveur, pas
+  seulement absente de la page : URL devinée → 404.
+
+---
+
 ## Modèle de sécurité
 
 - La règle pare-feu est **restreinte au sous-réseau /24** de l'interface active
@@ -84,6 +139,8 @@ explique que le pare-feu bloquera les autres appareils.
   et affiché explicitement dans l'interface.
 - Le serveur est en **lecture seule** : `SimpleHTTPRequestHandler` ne traite que
   `GET` et `HEAD`, aucun envoi de fichier n'est possible.
+- Les archives ZIP restent bornées au dossier partagé et ne sont servies que si
+  l'option correspondante est cochée (voir *Téléchargement en ZIP*).
 - Le partage est borné dans le temps par une action utilisateur ; rien ne
   démarre automatiquement au boot.
 - Le journal affiche en direct chaque requête servie, avec l'IP source.
@@ -105,9 +162,12 @@ EzPartage.pyw
 ├── get_lan_ip() / local_subnet()       détection réseau (socket UDP, aucun paquet émis)
 ├── find_free_port()                    premier port libre dans 8000-8020
 ├── Firewall                            ouverture, fermeture, veilleur, balayage
-├── LoggingHandler                      SimpleHTTPRequestHandler → file d'attente de l'IHM
+├── scan_content() / human_size()       détection du contenu, tailles lisibles
+├── ShareHandler                        listing HTML, archives ZIP, logs → IHM
 ├── ServerController                    ThreadingHTTPServer sur un thread démon
-└── App (ttk.Frame)                     interface en 3 étapes + voyant
+├── App (ttk.Frame)                     interface en 3 étapes + options ZIP + voyant
+└── work_area() / window_decoration() / window_layout() / fit_to_screen()
+                                        fenêtre dimensionnée pour l'écran du poste
 ```
 
 Points d'implémentation notables :
@@ -117,6 +177,9 @@ Points d'implémentation notables :
   l'interface sortante.
 - **Choix du port** — automatique, jamais exposé à l'utilisateur. Supprime le
   mode d'échec « port déjà utilisé ».
+- **Page consultée** — listing maison plutôt que celui de
+  `SimpleHTTPRequestHandler` : dossiers en tête, tailles lisibles, mise en page
+  utilisable au doigt sur un téléphone, et emplacement pour les liens ZIP.
 - **Journal** — le handler HTTP tourne sur des threads de travail ; les messages
   transitent par une `queue.Queue` relue toutes les 250 ms par la boucle Tk,
   seul thread autorisé à toucher aux widgets.
@@ -126,10 +189,60 @@ Points d'implémentation notables :
 - **HiDPI** — `SetProcessDpiAwareness(1)` avant toute création de fenêtre, puis
   `tk scaling` et géométrie multipliées par le facteur système. Sans cela la
   fenêtre est floue à 125 % ou 150 %.
+- **Fenêtre adaptée à l'écran** — voir ci-dessous ; le dimensionnement a lieu
+  après la construction de l'interface, quand la place qu'elle réclame est
+  connue.
 - **Premier plan** — après une élévation UAC, le nouveau processus n'hérite pas
   du focus. `bring_to_front()` combine `lift()`, `-topmost` temporaire,
   `focus_force()` et `AllowSetForegroundWindow`, puis relâche le `-topmost` au
   bout de 1,5 s pour ne pas gêner.
+
+---
+
+## Fenêtre adaptée à la résolution
+
+La géométrie n'est plus une constante : elle est calculée au lancement à partir
+de l'écran du poste, pour ne déborder ni d'un 1024×768 ni paraître minuscule sur
+un 4K.
+
+Trois entrées, dans cet ordre de priorité :
+
+1. **La zone d'écran réellement utilisable** — `SystemParametersInfoW`
+   (`SPI_GETWORKAREA`) exclut la barre des tâches ; à défaut, la résolution
+   rapportée par Tk moins une marge forfaitaire. Elle prime sur tout : la
+   fenêtre ne sort jamais de l'écran.
+2. **La place réclamée par l'interface** — `winfo_reqwidth/reqheight` après
+   `update_idletasks()`, d'où l'appel à `fit_to_screen()` *après* la
+   construction de `App`. Elle sert de plancher tant que l'écran le permet,
+   pour ne jamais rogner un libellé.
+3. **Des bornes de confort** — hauteur visée à 72 % de la zone utile, bornée
+   entre 620 et 900 px logiques ; largeur à 80 % de la hauteur retenue, bornée
+   entre 520 et 760. Multipliées par le facteur DPI.
+
+Deux détails qui font la différence :
+
+- **La décoration compte.** Tk raisonne en zone client, alors que la fenêtre
+  posée sur le bureau inclut sa barre de titre et son cadre
+  (`SM_CYCAPTION`, `SM_CYFRAME`, `SM_CXPADDEDBORDER` — 39 px de haut à 100 %).
+  Sans cette correction, une fenêtre calculée au plus juste passe sous la barre
+  des tâches.
+- **La taille minimale est plafonnée** par la taille retenue : sinon, sur un
+  écran plus petit que le contenu, la fenêtre devient impossible à réduire.
+
+La fenêtre est enfin centrée horizontalement et placée au tiers supérieur de la
+zone utile, décoration comprise.
+
+Résultats du calcul, contenu mesuré à 407 × 685 px logiques :
+
+| Zone utile | Fenêtre obtenue (avec décoration) |
+|---|---|
+| 1024 × 728 | 564 × 724 |
+| 1366 × 720 | 564 × 720 |
+| 1920 × 1040 | 593 × 760 |
+| 1920 × 1040 à 150 % | 810 × 1040 |
+| 2560 × 1400 | 736 × 939 |
+| 3840 × 2120 à 200 % | 1208 × 1548 |
+| 800 × 560 | 536 × 560 |
 
 ---
 
@@ -166,6 +279,20 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
   deux états, dossier de l'exe correctement détecté une fois gelé.
 - Mise au premier plan vérifiée face à une fenêtre concurrente déjà active.
 - Cycle pare-feu réel (voyant vert puis rouge) confirmé manuellement sous UAC.
+- Archives ZIP servies pour de vrai puis rouvertes avec `zipfile` : arborescence
+  complète, dossiers vides présents, contenus identiques, sous-dossier limité à
+  lui-même, `Content-Length` conforme à l'octet près.
+- Refus vérifiés : `..%2F..%2FWindows` → 404, dossier inconnu → 404, URL d'une
+  archive dont l'option est décochée → 404, page sans le moindre lien ZIP quand
+  les deux cases sont décochées.
+- Détection automatique éprouvée sur trois dossiers (vide, sans sous-dossier,
+  avec sous-dossiers) : cases grisées et décochées comme attendu, réactivées
+  après l'arrêt du partage.
+- Géométrie calculée sur huit configurations d'écran, de 800 × 600 à 4K à
+  200 %, écran secondaire inclus : fenêtre entièrement visible à chaque fois,
+  taille minimale toujours atteignable, contenu non rogné dès que l'écran le
+  permet. Vérifié ensuite sur la fenêtre réelle via `GetWindowRect` : 561 × 720
+  dans une zone utile de 1366 × 720.
 
 ---
 
@@ -184,6 +311,14 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
 - **Arrêt de Windows.** Une extinction brutale emporte aussi le veilleur ; la
   règle est alors nettoyée au lancement suivant.
 - **IPv4 seulement.**
+- **Archive construite avant l'envoi.** Le téléchargement d'un ZIP ne démarre
+  qu'une fois l'archive écrite dans le fichier temporaire : sur un dossier de
+  plusieurs gigaoctets, le navigateur attend d'abord, et il faut autant de place
+  libre dans `%TEMP%`. Le prix à payer pour un `Content-Length` exact.
+- **Préfixe d'URL réservé.** Un sous-dossier qui s'appellerait
+  `__ezpartage-zip__` serait masqué par la route des archives.
+- **Options figées pendant le partage.** Changer d'avis suppose d'arrêter puis
+  de relancer le partage, comme pour le dossier.
 
 ---
 
