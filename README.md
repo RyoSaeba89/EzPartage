@@ -8,6 +8,14 @@ navigateur, parcourt le dossier et peut, en option, en récupérer une archive
 ZIP. Le poste qui partage n'a rien à installer non plus — l'exécutable embarque
 Python.
 
+> **Sur Windows XP**, ce programme ne s'installe pas : Python ne tourne plus sur
+> ce système au-delà de la 3.4. Un portage existe pour ces machines —
+> [EzPartageXP](https://github.com/RyoSaeba89/EzPartageXP).
+>
+> À noter : un poste XP peut déjà **consulter** un partage servi ici, depuis
+> Internet Explorer 6 et archives ZIP comprises. Le portage ne sert que dans
+> l'autre sens, quand c'est le poste XP qui doit partager.
+
 | À l'arrêt | En partage |
 |---|---|
 | ![Interface à l'arrêt](docs/capture-arrete.png) | ![Interface en partage](docs/capture-actif.png) |
@@ -417,8 +425,9 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
 
 ## Limites connues
 
-- **Windows uniquement.** Le cœur HTTP est portable, mais toute la gestion du
+- **Windows 7 et suivants.** Le cœur HTTP est portable, mais toute la gestion du
   pare-feu et l'élévation reposent sur `netsh` / `NetSecurity` et l'API Win32.
+  Pour Windows XP, voir [EzPartageXP](https://github.com/RyoSaeba89/EzPartageXP).
 - **Exécutable non signé.** SmartScreen affiche un avertissement au premier
   lancement (*Informations complémentaires* → *Exécuter quand même*). Certains
   antivirus signalent parfois les binaires PyInstaller « onefile » : faux
