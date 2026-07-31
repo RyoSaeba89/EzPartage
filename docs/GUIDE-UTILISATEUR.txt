@@ -114,6 +114,25 @@ fermeture de la fenetre, fermeture forcee par le gestionnaire des
 taches, ou meme plantage du programme.
 
 
+LES VIEUX ORDINATEURS
+---------------------
+La page fonctionne aussi sur les machines anciennes, y compris un
+Windows XP avec Internet Explorer 6 : la liste s'affiche, les
+fichiers se telechargent et les archives ZIP aussi. Rien a regler,
+c'est la meme page pour tout le monde.
+
+Deux details propres a XP :
+
+  - Une archive de plus de 2 Go ne s'ouvre pas avec l'outil integre
+    a XP. Installez 7-Zip sur la machine, ou partagez les
+    sous-dossiers un par un.
+
+  - Les noms accentues sont ecrits comme XP les attend, ils
+    s'affichent donc normalement. Un nom contenant des caracteres
+    plus rares (autres alphabets, "oe" colle) peut malgre tout
+    sortir de travers : ouvrez alors l'archive avec 7-Zip.
+
+
 A SAVOIR - important
 --------------------
 Quand le voyant est VERT, TOUT le contenu du dossier est visible et

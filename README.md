@@ -130,6 +130,53 @@ Les archives sont produites à la demande sous le préfixe d'URL réservé
 
 ---
 
+## Compatibilité des appareils qui consultent
+
+La page servie est lisible par les navigateurs anciens, **Internet Explorer 6
+sur Windows XP compris**, sans mode dégradé ni option à cocher : il n'existe
+qu'une seule page, écrite pour passer partout. Aucune fonctionnalité n'est
+retirée aux navigateurs actuels — le ZIP, les tailles de fichiers et la
+navigation sont identiques des deux côtés.
+
+Ce que cela impose côté rendu :
+
+- **HTML 4.01** : mise en page par `<table>`, pas de `<main>`/`<footer>`, et
+  `<meta http-equiv="Content-Type">` plutôt que `<meta charset>`, qu'IE6 ne
+  comprend pas. Le doctype court suffit à le placer en mode standards.
+- **CSS 2.0** : ni `flex`, ni `grid`, ni `gap`, ni `box-sizing`, ni sélecteurs
+  structurels. Les propriétés récentes conservées (`border-radius`,
+  `max-width`) sont ignorées sans dégât par les vieux navigateurs.
+- **Pas d'emoji** : les icônes de dossier hors du plan multilingue de base
+  s'affichent en carrés vides sous XP. Un dossier se reconnaît à son slash
+  final, à sa graisse et à la mention *Dossier* dans la colonne de droite.
+
+Et côté protocole :
+
+- **URL non-UTF-8 tolérées** : IE6 n'envoie les chemins en UTF-8 que si
+  l'option correspondante est active, sinon il émet du cp1252.
+  `translate_path()` réessaie en cp1252 puis cp850, et ne retient un autre
+  encodage que s'il désigne un chemin qui existe réellement — aucune
+  supposition, donc aucun faux positif.
+- **`Content-Disposition` à double détente** : le nom de repli ASCII est
+  débarrassé de ses espaces, qu'IE6 utilise comme fin de nom, tandis que
+  `filename*=UTF-8''` conserve le nom exact pour les navigateurs actuels.
+- Le serveur répond déjà en HTTP/1.0 avec un `Content-Length` exact, ce
+  qu'IE6 attend pour télécharger une archive.
+
+### Archives lisibles sous XP
+
+L'explorateur de Windows XP ignore le drapeau UTF-8 de la spécification ZIP :
+un nom accentué écrit en UTF-8 y apparaît illisible. `XPZipInfo` écrit donc les
+noms d'entrées en **cp437** dès qu'ils sortent de l'ASCII, encodage que XP
+attend et que les Windows actuels relisent sans problème. Les noms qu'il ne
+sait pas représenter (autres alphabets) repassent en UTF-8 avec le drapeau,
+comme avant.
+
+`ZipFile.write()` fabriquant lui-même un `ZipInfo` standard, l'ajout passe par
+`ZipFile.open(entry, "w")` pour imposer cette classe.
+
+---
+
 ## Modèle de sécurité
 
 - La règle pare-feu est **restreinte au sous-réseau /24** de l'interface active
@@ -163,6 +210,7 @@ EzPartage.pyw
 ├── find_free_port()                    premier port libre dans 8000-8020
 ├── Firewall                            ouverture, fermeture, veilleur, balayage
 ├── scan_content() / human_size()       détection du contenu, tailles lisibles
+├── XPZipInfo                           noms d'entrées ZIP lisibles sous XP
 ├── ShareHandler                        listing HTML, archives ZIP, logs → IHM
 ├── ServerController                    ThreadingHTTPServer sur un thread démon
 ├── App (ttk.Frame)                     interface en 3 étapes + options ZIP + voyant
@@ -179,7 +227,8 @@ Points d'implémentation notables :
   mode d'échec « port déjà utilisé ».
 - **Page consultée** — listing maison plutôt que celui de
   `SimpleHTTPRequestHandler` : dossiers en tête, tailles lisibles, mise en page
-  utilisable au doigt sur un téléphone, et emplacement pour les liens ZIP.
+  utilisable au doigt sur un téléphone comme dans Internet Explorer 6, et
+  emplacement pour les liens ZIP.
 - **Journal** — le handler HTTP tourne sur des threads de travail ; les messages
   transitent par une `queue.Queue` relue toutes les 250 ms par la boucle Tk,
   seul thread autorisé à toucher aux widgets.
@@ -288,6 +337,12 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
 - Détection automatique éprouvée sur trois dossiers (vide, sans sous-dossier,
   avec sous-dossiers) : cases grisées et décochées comme attendu, réactivées
   après l'arrêt du partage.
+- Compatibilité ancienne : page vérifiée sans `flex`, `grid`, `gap`,
+  `box-sizing`, sélecteurs structurels, balises HTML5 ni caractère hors du plan
+  de base, balises équilibrées au parseur. Chemins accentués demandés en cp1252
+  comme le fait IE6 — dossier, fichier et archive servis correctement, un
+  chemin inexistant renvoyant toujours 404. Entrée d'archive accentuée relue à
+  l'identique, sans drapeau UTF-8.
 - Géométrie calculée sur huit configurations d'écran, de 800 × 600 à 4K à
   200 %, écran secondaire inclus : fenêtre entièrement visible à chaque fois,
   taille minimale toujours atteignable, contenu non rogné dès que l'écran le
@@ -317,6 +372,12 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
   libre dans `%TEMP%`. Le prix à payer pour un `Content-Length` exact.
 - **Préfixe d'URL réservé.** Un sous-dossier qui s'appellerait
   `__ezpartage-zip__` serait masqué par la route des archives.
+- **Archives de plus de 2 Go sous XP.** Au-delà de ~2 Go ou de 65 535 fichiers,
+  `zipfile` bascule en zip64, que l'explorateur de Windows XP ne sait pas
+  ouvrir — 7-Zip s'en charge. En deçà, l'archive est lisible nativement.
+- **Compatibilité IE6 vérifiée par construction**, pas sur un poste réel :
+  respect de HTML 4.01 / CSS 2.0 et comportement des en-têtes sont testés
+  automatiquement, le rendu final reste à confirmer sur une machine XP.
 - **Options figées pendant le partage.** Changer d'avis suppose d'arrêter puis
   de relancer le partage, comme pour le dossier.
 

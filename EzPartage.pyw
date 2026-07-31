@@ -14,6 +14,10 @@ partage et referme dans tous les cas de figure --
 Deux options de telechargement ZIP, decochees par defaut, sont proposees
 uniquement si le dossier partage s'y prete (contenu present, sous-dossiers
 presents) : archive du dossier complet, archive de chaque sous-dossier.
+
+La page consultee reste utilisable par les navigateurs anciens, Internet
+Explorer 6 sur Windows XP compris : HTML 4.01, mise en page par tableau,
+noms d'entrees ZIP en cp437 et tolerance aux URL qui ne sont pas en UTF-8.
 """
 
 import atexit
@@ -286,35 +290,55 @@ def human_size(size):
 # Serveur
 # --------------------------------------------------------------------------
 
+# CSS volontairement limite a ce que comprend Internet Explorer 6 : mise en
+# page par tableau, aucune propriete de positionnement moderne. Les quelques
+# proprietes recentes (border-radius) sont ignorees sans degat par les vieux
+# navigateurs et ne servent qu'a l'affichage sur les postes actuels.
 LISTING_STYLE = """
-:root { color-scheme: light; }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 24px 16px 48px; background: #f4f4f4;
-       font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
-       color: #333; }
-main { max-width: 760px; margin: 0 auto; }
-h1 { margin: 0 0 4px; font-size: 20px; color: #1f8b4c; word-break: break-word; }
-p.hint { margin: 0 0 18px; font-size: 13px; color: #8a8a8a; }
-a.zip-all { display: inline-block; margin: 0 0 18px; padding: 10px 16px;
-            background: #1f8b4c; color: #fff; border-radius: 6px;
-            text-decoration: none; font-weight: 600; font-size: 14px; }
+body { margin: 0; padding: 20px 12px 40px; background: #f4f4f4; color: #333;
+       font-family: "Segoe UI", Tahoma, Arial, sans-serif; font-size: 14px; }
+#page { width: 96%; max-width: 760px; margin: 0 auto; }
+h1 { margin: 0 0 4px; font-size: 20px; color: #1f8b4c; }
+p.hint { margin: 0 0 16px; font-size: 12px; color: #8a8a8a; }
+p.tout { margin: 0 0 16px; }
+a.zip-all { display: inline-block; padding: 9px 15px; background: #1f8b4c;
+            color: #fff; text-decoration: none; font-weight: bold;
+            border-radius: 5px; }
 a.zip-all:hover { background: #166b3a; }
-ul { list-style: none; margin: 0; padding: 0; background: #fff;
-     border-radius: 6px; overflow: hidden; }
-li { display: flex; align-items: center; gap: 10px; padding: 11px 14px;
-     border-bottom: 1px solid #ececec; }
-li:last-child { border-bottom: none; }
-li .icon { flex: none; width: 18px; text-align: center; }
-li a.name { flex: 1 1 auto; color: #1a1a1a; text-decoration: none;
-            word-break: break-word; }
-li a.name:hover { text-decoration: underline; }
-li .size { flex: none; font-size: 12px; color: #8a8a8a; }
-li a.zip { flex: none; font-size: 11px; font-weight: 700; letter-spacing: .5px;
-           color: #1f8b4c; border: 1px solid #1f8b4c; border-radius: 4px;
-           padding: 2px 7px; text-decoration: none; }
-li a.zip:hover { background: #1f8b4c; color: #fff; }
-footer { margin-top: 22px; font-size: 12px; color: #8a8a8a; text-align: center; }
+table.liste { width: 100%; border-collapse: collapse; background: #fff; }
+table.liste td { padding: 9px 12px; border-bottom: 1px solid #ececec;
+                 vertical-align: middle; }
+td.nom a { color: #1a1a1a; text-decoration: none; }
+td.nom a:hover { text-decoration: underline; }
+td.dossier a { color: #146c3c; font-weight: bold; }
+td.info { width: 110px; text-align: right; font-size: 12px; color: #8a8a8a;
+          white-space: nowrap; }
+td.action { width: 58px; text-align: right; }
+a.zip { padding: 2px 6px; border: 1px solid #1f8b4c; color: #1f8b4c;
+        font-size: 11px; font-weight: bold; text-decoration: none; }
+a.zip:hover { background: #1f8b4c; color: #fff; }
+p.pied { margin: 18px 0 0; font-size: 12px; color: #8a8a8a; text-align: center; }
 """
+
+
+class XPZipInfo(zipfile.ZipInfo):
+    """Entree d'archive dont le nom reste lisible sous Windows XP.
+
+    L'explorateur de XP ignore le drapeau UTF-8 de la specification ZIP : un
+    nom accentue ecrit en UTF-8 y apparait illisible. cp437 est l'encodage
+    qu'il attend, et les Windows actuels le relisent sans probleme. Les noms
+    qu'il ne sait pas representer (autres alphabets) repassent en UTF-8.
+    """
+
+    UTF8_FLAG = 0x800
+
+    def _encodeFilenameFlags(self):
+        for encoding in ("ascii", "cp437"):
+            try:
+                return self.filename.encode(encoding), self.flag_bits
+            except UnicodeEncodeError:
+                continue
+        return self.filename.encode("utf-8"), self.flag_bits | self.UTF8_FLAG
 
 
 class ShareHandler(http.server.SimpleHTTPRequestHandler):
@@ -368,7 +392,19 @@ class ShareHandler(http.server.SimpleHTTPRequestHandler):
         return folder if self.zip_subdirs else None
 
     @staticmethod
-    def _write_zip(folder, base, stream):
+    def _add_to_zip(archive, source, arcname):
+        """Ajoute un fichier a l'archive avec un nom d'entree lisible sous XP.
+
+        ZipFile.write() fabrique lui-meme un ZipInfo standard : on passe donc
+        par open(..., 'w') pour imposer XPZipInfo.
+        """
+        entry = XPZipInfo.from_file(source, arcname.replace("\\", "/"))
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        with open(source, "rb") as origin, archive.open(entry, "w") as target:
+            shutil.copyfileobj(origin, target, 64 * 1024)
+
+    @classmethod
+    def _write_zip(cls, folder, base, stream):
         """Archive le dossier dans stream ; les fichiers illisibles sont sautes."""
         with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as archive:
             for current, dirs, files in os.walk(folder):
@@ -377,21 +413,50 @@ class ShareHandler(http.server.SimpleHTTPRequestHandler):
                 relative = os.path.relpath(current, folder)
                 inside = base if relative == "." else os.path.join(base, relative)
                 if not dirs and not files:
-                    archive.writestr(inside.replace("\\", "/") + "/", "")
+                    archive.writestr(XPZipInfo(inside.replace("\\", "/") + "/"), "")
                     continue
                 for name in files:
                     try:
-                        archive.write(os.path.join(current, name),
-                                      os.path.join(inside, name))
+                        cls._add_to_zip(archive, os.path.join(current, name),
+                                        os.path.join(inside, name))
                     except (OSError, ValueError):
                         continue
 
     @staticmethod
     def _attachment(filename):
-        """En-tete Content-Disposition acceptant les accents (RFC 6266)."""
-        fallback = filename.encode("ascii", "replace").decode("ascii").replace('"', "_")
+        """En-tete Content-Disposition acceptant les accents (RFC 6266).
+
+        Le nom de repli est reduit a l'ASCII et debarrasse de ses espaces :
+        Internet Explorer 6, qui ignore `filename*`, tronque sinon le nom au
+        premier espace. Les navigateurs actuels lisent `filename*` et
+        conservent le nom exact.
+        """
+        fallback = filename.encode("ascii", "replace").decode("ascii")
+        for bad in ' "\\;,':
+            fallback = fallback.replace(bad, "_")
         return (f'attachment; filename="{fallback}"; '
                 f"filename*=UTF-8''{urllib.parse.quote(filename)}")
+
+    def translate_path(self, path):
+        """Chemin disque vise, en tolerant les URL qui ne sont pas en UTF-8.
+
+        Internet Explorer 6 n'envoie les chemins en UTF-8 que si l'option
+        correspondante est active ; sinon il emet du cp1252. On ne devine rien :
+        on ne retient un autre encodage que s'il designe un chemin qui existe.
+        """
+        target = super().translate_path(path)
+        if os.path.exists(target):
+            return target
+        raw = urllib.parse.unquote_to_bytes(path.split("?", 1)[0].split("#", 1)[0])
+        for encoding in ("cp1252", "cp850"):
+            try:
+                decoded = raw.decode(encoding)
+            except UnicodeDecodeError:
+                continue
+            candidate = super().translate_path(urllib.parse.quote(decoded))
+            if os.path.exists(candidate):
+                return candidate
+        return target
 
     def _serve_zip(self, body=True):
         folder = self._zip_folder()
@@ -460,10 +525,11 @@ class ShareHandler(http.server.SimpleHTTPRequestHandler):
 
         rows = []
         if here != "/":
-            rows.append('<li><span class="icon">&#8617;</span>'
-                        '<a class="name" href="..">Dossier parent</a></li>')
+            rows.append(self._row('<a href="..">Dossier parent</a>', "", ""))
         for entry in entries:
             rows.append(self._listing_row(here, entry))
+        if not rows:
+            rows.append(self._row("Dossier vide", "", ""))
 
         # Bouton d'archive du dossier affiche : racine ou sous-dossier selon
         # les options cochees dans l'application.
@@ -472,46 +538,58 @@ class ShareHandler(http.server.SimpleHTTPRequestHandler):
             href = ZIP_PREFIX + urllib.parse.quote(here.strip("/"))
             label = ("Telecharger tout le dossier en ZIP" if here == "/"
                      else "Telecharger ce dossier en ZIP")
-            button = f'<a class="zip-all" href="{html.escape(href)}">&#8681; {label}</a>'
+            button = (f'<p class="tout"><a class="zip-all" '
+                      f'href="{html.escape(href)}">{label}</a></p>')
 
-        body = "".join(rows) or '<li><span class="size">Dossier vide</span></li>'
+        # HTML 4.01 : pas de balise sectionnante ni de meta charset abregee,
+        # pour rester lisible par Internet Explorer 6.
         return (
-            '<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">'
+            '<!DOCTYPE html><html lang="fr"><head>'
+            '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
             f"<title>{html.escape(title)} - {APP_NAME}</title>"
-            f"<style>{LISTING_STYLE}</style></head><body><main>"
-            f"<h1>{html.escape(title)}</h1>"
+            f"<style>{LISTING_STYLE}</style></head><body>"
+            f'<div id="page"><h1>{html.escape(title)}</h1>'
             f'<p class="hint">{html.escape(here)}</p>'
             f"{button}"
-            f"<ul>{body}</ul>"
-            f"<footer>{APP_NAME} - partage temporaire en lecture seule</footer>"
-            "</main></body></html>"
+            f'<table class="liste">{"".join(rows)}</table>'
+            f'<p class="pied">{APP_NAME} - partage temporaire en lecture seule</p>'
+            "</div></body></html>"
         )
+
+    def _row(self, name_cell, info, action, folder=False):
+        """Une ligne du tableau ; la colonne d'archive n'existe que si utile."""
+        classes = "nom dossier" if folder else "nom"
+        cells = f'<td class="{classes}">{name_cell}</td><td class="info">{info}</td>'
+        if self.zip_subdirs:
+            cells += f'<td class="action">{action}</td>'
+        return f"<tr>{cells}</tr>"
 
     def _listing_row(self, here, entry):
         try:
             is_dir = entry.is_dir()
         except OSError:
             is_dir = False
+        # Le slash final et la graisse distinguent les dossiers : pas d'icone,
+        # les emojis s'affichent en carres vides sous Windows XP.
         href = urllib.parse.quote(entry.name) + ("/" if is_dir else "")
-        icon = "&#128193;" if is_dir else "&#128196;"
+        shown = html.escape(entry.name) + ("/" if is_dir else "")
+        name_cell = f'<a href="{html.escape(href)}">{shown}</a>'
 
-        detail = ""
+        action = ""
         if is_dir:
+            info = "Dossier"
             if self.zip_subdirs:
                 inside = here.strip("/")
                 inside = f"{inside}/{entry.name}" if inside else entry.name
                 target = ZIP_PREFIX + urllib.parse.quote(inside)
-                detail = f'<a class="zip" href="{html.escape(target)}">ZIP</a>'
+                action = f'<a class="zip" href="{html.escape(target)}">ZIP</a>'
         else:
             try:
-                detail = f'<span class="size">{human_size(entry.stat().st_size)}</span>'
+                info = human_size(entry.stat().st_size)
             except OSError:
-                detail = ""
-
-        return (f'<li><span class="icon">{icon}</span>'
-                f'<a class="name" href="{html.escape(href)}">{html.escape(entry.name)}</a>'
-                f'{detail}</li>')
+                info = ""
+        return self._row(name_cell, info, action, folder=is_dir)
 
     # -- journal -----------------------------------------------------------
 
