@@ -130,6 +130,59 @@ Les archives sont produites à la demande sous le préfixe d'URL réservé
 
 ---
 
+## Choix de la carte réseau
+
+Un menu déroulant, dans l'étape 2, liste les cartes actives avant le partage :
+
+```
+Carte reseau : [ Automatique (Wi-Fi - 192.168.6.143) ]
+                 Ethernet - 169.254.79.74
+                 Wi-Fi - 192.168.6.143
+```
+
+- **Automatique** est le choix par défaut et reproduit exactement le
+  comportement précédent : le système désigne l'interface qui sort du poste,
+  le serveur écoute sur `0.0.0.0` et reste donc joignable par toutes les
+  cartes.
+- **Une carte choisie** limite le partage à celle-ci : le serveur n'écoute que
+  sur son adresse, l'adresse affichée est la sienne, et la règle pare-feu est
+  calée sur son sous-réseau.
+
+Le menu est figé pendant le partage, comme le dossier et les options ZIP.
+
+### Pourquoi ce réglage existe
+
+`get_lan_ip()` suit la route par défaut : sur un poste où le Wi-Fi porte la
+seule route, une carte Ethernet pourtant branchée n'est jamais retenue — cas
+typique d'un câble tiré en direct vers une machine ancienne, sans routeur ni
+DHCP, où Windows attribue une adresse automatique en `169.254.x.x`.
+
+Ces adresses sont donc **conservées dans la liste** : ce sont précisément
+celles d'un lien direct entre deux machines.
+
+### Énumération
+
+`list_adapters()` appelle `GetAdaptersAddresses` (iphlpapi) par `ctypes` :
+instantané, sans processus externe ni dépendance. Les cartes éteintes
+(`OperStatus != Up`) et la boucle locale sont écartées ; les cartes filaires
+sont proposées avant le sans-fil, et les adresses routables avant les adresses
+automatiques. Si l'API échoue, un recours par `getaddrinfo()` fournit au moins
+les adresses locales, sans nom de carte.
+
+La liste est relue à l'ouverture du menu — une carte peut être branchée
+pendant que la fenêtre est déjà ouverte — et au moment du démarrage : si la
+carte retenue a disparu entre-temps, le partage ne démarre pas et le menu
+revient à *Automatique*.
+
+### Conséquence sur le pare-feu
+
+La règle ne suppose plus un `/24` : elle utilise le **préfixe réel** de la
+carte, lu dans `OnLinkPrefixLength`. C'est indispensable pour un lien direct,
+où les deux machines vivent en `169.254.0.0/16` et n'ont presque jamais le
+même `/24` — la règle précédente aurait bloqué le poste d'en face.
+
+---
+
 ## Compatibilité des appareils qui consultent
 
 La page servie est lisible par les navigateurs anciens, **Internet Explorer 6
@@ -179,8 +232,11 @@ comme avant.
 
 ## Modèle de sécurité
 
-- La règle pare-feu est **restreinte au sous-réseau /24** de l'interface active
-  (`-RemoteAddress 192.168.x.0/24`), pas ouverte à tout le monde.
+- La règle pare-feu est **restreinte au sous-réseau de la carte utilisée**
+  (`-RemoteAddress 192.168.x.0/24`), avec le préfixe réel de celle-ci, pas
+  ouverte à tout le monde.
+- Une carte choisie explicitement **restreint aussi l'écoute** : le serveur ne
+  répond que sur son adresse, les autres réseaux du poste ne voient rien.
 - Aucune authentification : tant que le voyant est vert, le contenu du dossier
   est listable et téléchargeable par tout appareil du sous-réseau. C'est assumé
   et affiché explicitement dans l'interface.
@@ -207,6 +263,7 @@ EzPartage.pyw
 ├── app_directory() / resource_path()   chemins, avec prise en charge du gel PyInstaller
 ├── is_admin() / relaunch_as_admin()    élévation unique au lancement
 ├── get_lan_ip() / local_subnet()       détection réseau (socket UDP, aucun paquet émis)
+├── list_adapters()                     cartes actives via GetAdaptersAddresses
 ├── find_free_port()                    premier port libre dans 8000-8020
 ├── Firewall                            ouverture, fermeture, veilleur, balayage
 ├── scan_content() / human_size()       détection du contenu, tailles lisibles
@@ -222,7 +279,8 @@ Points d'implémentation notables :
 
 - **Détection d'IP** — `socket.connect()` sur un datagramme UDP vers `8.8.8.8` :
   aucun paquet n'est réellement émis, la table de routage suffit à révéler
-  l'interface sortante.
+  l'interface sortante. Elle ne révèle en revanche *que* celle-là, d'où le
+  menu de choix de carte.
 - **Choix du port** — automatique, jamais exposé à l'utilisateur. Supprime le
   mode d'échec « port déjà utilisé ».
 - **Page consultée** — listing maison plutôt que celui de
@@ -337,6 +395,12 @@ pythonw EzPartage.pyw     # ou double-clic sur "Lancer EzPartage.bat"
 - Détection automatique éprouvée sur trois dossiers (vide, sans sous-dossier,
   avec sous-dossiers) : cases grisées et décochées comme attendu, réactivées
   après l'arrêt du partage.
+- Énumération des cartes confrontée à `Get-NetIPAddress` sur un poste à deux
+  cartes actives : mêmes interfaces, mêmes adresses, mêmes préfixes, boucle
+  locale et cartes éteintes bien écartées. Partage démarré sur la carte
+  choisie puis testé au socket : joignable sur son adresse, injoignable sur
+  l'autre carte. Carte disparue en cours de route : démarrage refusé et retour
+  à *Automatique*.
 - Compatibilité ancienne : page vérifiée sans `flex`, `grid`, `gap`,
   `box-sizing`, sélecteurs structurels, balises HTML5 ni caractère hors du plan
   de base, balises équilibrées au parseur. Chemins accentués demandés en cp1252

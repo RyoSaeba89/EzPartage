@@ -74,6 +74,36 @@ gros dossier, le telechargement met quelques instants a demarrer,
 c'est normal.
 
 
+CHOISIR LA CARTE RESEAU (option)
+--------------------------------
+Juste au-dessus du bouton vert, une liste deroulante indique par
+quelle carte reseau le partage sera visible :
+
+  Carte reseau : [ Automatique (Wi-Fi - 192.168.6.143) ]
+
+Laissez "Automatique" dans le cas normal : EzPartage utilise la
+connexion par laquelle votre ordinateur va sur internet, en general
+le wifi.
+
+Ouvrez la liste si l'autre appareil n'est PAS sur le meme wifi, par
+exemple s'il est relie a votre ordinateur par un cable reseau. Vous
+y trouverez chaque carte avec son adresse :
+
+  Ethernet - 169.254.79.74
+  Wi-Fi - 192.168.6.143
+
+Choisissez la carte concernee AVANT de demarrer : le partage ne sera
+alors visible que par cette carte, et c'est son adresse qui
+s'affichera a l'etape 3.
+
+La liste se met a jour toute seule : si vous branchez un cable une
+fois le programme ouvert, ouvrez simplement la liste, la nouvelle
+carte y sera.
+
+Comme les autres reglages, ce choix se fait a l'arret. Pour en
+changer : ARRETER LE PARTAGE, choisir, puis redemarrer.
+
+
 ETAPE 3 - Partager
 ------------------
 Cliquez sur le grand bouton vert DEMARRER LE PARTAGE.
@@ -154,6 +184,9 @@ EN CAS DE PROBLEME
 "L'autre appareil n'arrive pas a se connecter"
   -> Verifiez que le voyant est bien VERT.
   -> Verifiez que les deux appareils sont sur le meme wifi.
+  -> S'il est relie par un cable reseau et non par le wifi, arretez
+     le partage et choisissez la carte "Ethernet" dans la liste
+     deroulante avant de redemarrer.
   -> Si le voyant reste rouge alors que le partage tourne, fermez
      EzPartage et relancez-le en repondant bien "Oui" a la demande
      d'autorisation Windows.

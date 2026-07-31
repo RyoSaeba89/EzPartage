@@ -18,6 +18,11 @@ presents) : archive du dossier complet, archive de chaque sous-dossier.
 La page consultee reste utilisable par les navigateurs anciens, Internet
 Explorer 6 sur Windows XP compris : HTML 4.01, mise en page par tableau,
 noms d'entrees ZIP en cp437 et tolerance aux URL qui ne sont pas en UTF-8.
+
+Un menu deroulant liste les cartes reseau actives avant le partage. Par
+defaut le systeme designe lui-meme l'interface, comme auparavant ; une
+carte choisie explicitement limite le partage a celle-ci, regle pare-feu
+comprise.
 """
 
 import atexit
@@ -51,6 +56,10 @@ PORT_RANGE = range(8000, 8021)
 # Prefixe d'URL reserve aux archives : volontairement improbable pour ne pas
 # masquer un vrai sous-dossier du partage.
 ZIP_PREFIX = "/__ezpartage-zip__/"
+
+# Choix par defaut du menu des cartes reseau : comportement historique, le
+# systeme designe lui-meme l'interface qui sort du poste.
+AUTO_ADAPTER = "Automatique"
 
 GREEN = "#1f8b4c"
 GREEN_DARK = "#166b3a"
@@ -122,26 +131,157 @@ def get_lan_ip():
         sock.close()
 
 
-def local_subnet(ip):
-    """Sous-reseau /24 de l'IP, pour restreindre la regle pare-feu."""
+def local_subnet(ip, prefix=24):
+    """Sous-reseau de l'IP, pour restreindre la regle pare-feu.
+
+    Le prefixe reel de la carte compte : un lien direct sans routeur vit en
+    169.254.0.0/16, ou deux machines n'ont presque jamais le meme /24.
+    """
     try:
-        return str(ipaddress.ip_network(f"{ip}/24", strict=False))
+        return str(ipaddress.ip_network(f"{ip}/{prefix}", strict=False))
     except (ValueError, TypeError):
         return None
 
 
-def find_free_port():
+def find_free_port(host="0.0.0.0"):
     """Premier port disponible : l'utilisateur n'a jamais a s'en occuper."""
     for port in PORT_RANGE:
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
-            sock.bind(("0.0.0.0", port))
+            sock.bind((host, port))
             return port
         except OSError:
             continue
         finally:
             sock.close()
     return None
+
+
+# --------------------------------------------------------------------------
+# Cartes reseau : enumeration via GetAdaptersAddresses (iphlpapi)
+# --------------------------------------------------------------------------
+
+AF_INET = 2
+GAA_SKIP = 0x2 | 0x4 | 0x8            # anycast, multicast, serveurs DNS
+IF_TYPE_ETHERNET = 6
+IF_TYPE_LOOPBACK = 24
+IF_TYPE_WIFI = 71
+IF_STATUS_UP = 1
+
+
+class _SockaddrIn(ctypes.Structure):
+    _fields_ = [("sin_family", ctypes.c_ushort), ("sin_port", ctypes.c_ushort),
+                ("sin_addr", ctypes.c_ubyte * 4), ("sin_zero", ctypes.c_char * 8)]
+
+
+class _SocketAddress(ctypes.Structure):
+    _fields_ = [("lpSockaddr", ctypes.POINTER(_SockaddrIn)),
+                ("iSockaddrLength", ctypes.c_int)]
+
+
+class _UnicastAddress(ctypes.Structure):
+    pass
+
+
+# Champs declares jusqu'a la longueur de prefixe, la suite de la structure
+# n'etant pas lue.
+_UnicastAddress._fields_ = [
+    ("Length", ctypes.c_ulong), ("Flags", ctypes.c_ulong),
+    ("Next", ctypes.POINTER(_UnicastAddress)),
+    ("Address", _SocketAddress),
+    ("PrefixOrigin", ctypes.c_int), ("SuffixOrigin", ctypes.c_int),
+    ("DadState", ctypes.c_int),
+    ("ValidLifetime", ctypes.c_ulong), ("PreferredLifetime", ctypes.c_ulong),
+    ("LeaseLifetime", ctypes.c_ulong),
+    ("OnLinkPrefixLength", ctypes.c_ubyte),
+]
+
+
+class _Adapter(ctypes.Structure):
+    pass
+
+
+_Adapter._fields_ = [
+    ("Length", ctypes.c_ulong), ("IfIndex", ctypes.c_ulong),
+    ("Next", ctypes.POINTER(_Adapter)),
+    ("AdapterName", ctypes.c_char_p),
+    ("FirstUnicastAddress", ctypes.POINTER(_UnicastAddress)),
+    ("FirstAnycastAddress", ctypes.c_void_p),
+    ("FirstMulticastAddress", ctypes.c_void_p),
+    ("FirstDnsServerAddress", ctypes.c_void_p),
+    ("DnsSuffix", ctypes.c_wchar_p),
+    ("Description", ctypes.c_wchar_p),
+    ("FriendlyName", ctypes.c_wchar_p),
+    ("PhysicalAddress", ctypes.c_ubyte * 8),
+    ("PhysicalAddressLength", ctypes.c_ulong),
+    ("Flags", ctypes.c_ulong),
+    ("Mtu", ctypes.c_ulong),
+    ("IfType", ctypes.c_ulong),
+    ("OperStatus", ctypes.c_int),
+]
+
+
+def _adapter_kind(if_type):
+    if if_type == IF_TYPE_WIFI:
+        return "Wi-Fi"
+    if if_type == IF_TYPE_ETHERNET:
+        return "Ethernet"
+    return "Reseau"
+
+
+def list_adapters():
+    """Cartes actives et leurs adresses IPv4 : [(nom, type, ip, prefixe), ...].
+
+    Les cartes eteintes et la boucle locale sont ecartees ; les adresses
+    automatiques (169.254.x.x) sont conservees, ce sont celles d'un cable
+    branche en direct entre deux machines.
+    """
+    if os.name != "nt":
+        return _adapters_fallback()
+    try:
+        query = ctypes.windll.iphlpapi.GetAdaptersAddresses
+        size = ctypes.c_ulong(0)
+        query(AF_INET, GAA_SKIP, None, None, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        node = ctypes.cast(buffer, ctypes.POINTER(_Adapter))
+        if query(AF_INET, GAA_SKIP, None, node, ctypes.byref(size)) != 0:
+            return _adapters_fallback()
+    except (AttributeError, OSError, ValueError):
+        return _adapters_fallback()
+
+    found = []
+    while node:
+        card = node.contents
+        if card.OperStatus == IF_STATUS_UP and card.IfType != IF_TYPE_LOOPBACK:
+            kind = _adapter_kind(card.IfType)
+            name = card.FriendlyName or card.Description or kind
+            address = card.FirstUnicastAddress
+            while address:
+                entry = address.contents
+                sockaddr = entry.Address.lpSockaddr
+                if sockaddr and sockaddr.contents.sin_family == AF_INET:
+                    ip = socket.inet_ntoa(bytes(sockaddr.contents.sin_addr))
+                    found.append((name, kind, ip, entry.OnLinkPrefixLength or 24))
+                address = entry.Next
+        node = card.Next
+
+    # Cable avant sans-fil, adresses routables avant adresses automatiques
+    found.sort(key=lambda card: (card[1] != "Ethernet", card[2].startswith("169.254."),
+                                 card[0].lower()))
+    return found
+
+
+def _adapters_fallback():
+    """Recours sans nom de carte, si l'API systeme n'a rien donne."""
+    found = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith("127.") and ip not in [c[2] for c in found]:
+                found.append(("Adresse locale", "Reseau", ip, 24))
+    except OSError:
+        pass
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -176,12 +316,14 @@ class Firewall:
 
     # -- ouverture ---------------------------------------------------------
 
-    def open(self, port):
+    def open(self, port, scope=None):
+        """Ouvre le port ; scope restreint la regle au sous-reseau indique."""
         if not self.available:
             return False
         self.close()
         name = f"{RULE_PREFIX} {port} #{os.getpid()}"
-        scope = local_subnet(get_lan_ip())
+        if scope is None:
+            scope = local_subnet(get_lan_ip())
         remote = f"-RemoteAddress {scope} " if scope else ""
         ok = _powershell(
             f"New-NetFirewallRule -DisplayName '{name}' -Direction Inbound "
@@ -623,11 +765,11 @@ class ServerController:
     def running(self):
         return self.httpd is not None
 
-    def start(self, directory, port, zip_root=False, zip_subdirs=False):
+    def start(self, directory, port, host="0.0.0.0", zip_root=False, zip_subdirs=False):
         handler = functools.partial(ShareHandler, directory=directory,
                                     zip_root=zip_root, zip_subdirs=zip_subdirs)
         ShareHandler.log_queue = self.log_queue
-        self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", port), handler)
+        self.httpd = http.server.ThreadingHTTPServer((host, port), handler)
         self.httpd.daemon_threads = True
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
@@ -667,6 +809,8 @@ class App(ttk.Frame):
         self.address = tk.StringVar(value="")
         self.zip_root = tk.BooleanVar(value=False)      # decoche par defaut
         self.zip_subdirs = tk.BooleanVar(value=False)   # decoche par defaut
+        self.adapter_choice = tk.StringVar(value=AUTO_ADAPTER)
+        self.adapters = []                              # (libelle, ip, prefixe)
 
         self._build()
         self._show_stopped()
@@ -723,14 +867,25 @@ class App(ttk.Frame):
         self.zip_hint.grid(row=2, column=0, sticky="w", padx=(20, 0))
         row += 1
 
-        # Etape 2 : le bouton
+        # Etape 2 : la carte reseau, puis le bouton
         step = self._step(row, "2", "Demarrer le partage")
         step.columnconfigure(0, weight=1)
+        card = ttk.Frame(step)
+        card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        card.columnconfigure(1, weight=1)
+        ttk.Label(card, text="Carte reseau :", font=self._font(9)).grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
+        self.adapter_box = ttk.Combobox(card, textvariable=self.adapter_choice,
+                                        state="readonly", font=self._font(9))
+        self.adapter_box.grid(row=0, column=1, sticky="ew")
+        # La liste est relue a l'ouverture du menu : une carte peut etre
+        # branchee pendant que la fenetre est deja ouverte.
+        self.adapter_box.bind("<Button-1>", self._on_adapter_menu)
         self.toggle_btn = tk.Button(
             step, command=self.toggle, font=self._font(13, "bold"),
             fg="white", relief="flat", cursor="hand2", borderwidth=0,
             height=2, activeforeground="white")
-        self.toggle_btn.grid(row=0, column=0, sticky="ew")
+        self.toggle_btn.grid(row=1, column=0, sticky="ew")
         row += 1
 
         # Etape 3 : l'adresse
@@ -820,6 +975,42 @@ class App(ttk.Frame):
         else:
             self.zip_hint.configure(text="")
 
+    # -- cartes reseau -----------------------------------------------------
+
+    def _refresh_adapters(self):
+        """Relit les cartes actives sans perdre le choix de l'utilisateur."""
+        chosen_ip = self._selected_adapter()[0]
+        automatic = get_lan_ip()
+        cards = list_adapters()
+
+        label = AUTO_ADAPTER
+        for name, kind, ip, _prefix in cards:
+            if ip == automatic:
+                label = f"{AUTO_ADAPTER} ({name} - {ip})"
+                break
+        self.adapters = [(label, None, None)]
+        for name, kind, ip, prefix in cards:
+            shown = name if name.lower().startswith(kind.lower()) else f"{name} ({kind})"
+            self.adapters.append((f"{shown} - {ip}", ip, prefix))
+
+        labels = [entry[0] for entry in self.adapters]
+        self.adapter_box.configure(values=labels)
+        # La carte choisie a pu disparaitre entre-temps : retour a l'automatique
+        keep = next((entry[0] for entry in self.adapters if entry[1] == chosen_ip), labels[0])
+        self.adapter_choice.set(keep)
+
+    def _on_adapter_menu(self, event):
+        if "disabled" not in self.adapter_box.state():
+            self._refresh_adapters()
+
+    def _selected_adapter(self):
+        """(ip, prefixe) de la carte choisie, (None, None) en automatique."""
+        current = self.adapter_choice.get()
+        for label, ip, prefix in self.adapters:
+            if label == current:
+                return ip, prefix
+        return None, None
+
     def _show_stopped(self):
         self.toggle_btn.configure(text="DEMARRER LE PARTAGE", background=GREEN,
                                   activebackground=GREEN_DARK)
@@ -828,7 +1019,9 @@ class App(ttk.Frame):
         self.copy_btn.state(["disabled"])
         self.open_btn.state(["disabled"])
         self.browse_btn.state(["!disabled"])
+        self.adapter_box.state(["!disabled"])
         self._refresh_zip_options()
+        self._refresh_adapters()
         self.dot.configure(foreground=RED)
         self.light_label.configure(text="Port ferme", foreground=RED)
         self.light_hint.configure(
@@ -841,9 +1034,10 @@ class App(ttk.Frame):
         self.copy_btn.state(["!disabled"])
         self.open_btn.state(["!disabled"])
         self.browse_btn.state(["disabled"])
-        # Les options sont lues au demarrage du serveur : figees pendant le partage
+        # Les reglages sont lus au demarrage du serveur : figes pendant le partage
         self.zip_root_check.state(["disabled"])
         self.zip_subdirs_check.state(["disabled"])
+        self.adapter_box.state(["disabled"])
         if self.firewall.rule:
             self.dot.configure(foreground=GREEN)
             self.light_label.configure(text="Port ouvert", foreground=GREEN)
@@ -880,7 +1074,24 @@ class App(ttk.Frame):
                                            "Cliquez sur \"Changer...\" pour en choisir un autre.")
             return
 
-        port = find_free_port()
+        # La carte choisie a pu etre debranchee depuis l'ouverture du menu
+        chosen_ip, chosen_prefix = self._selected_adapter()
+        self._refresh_adapters()
+        if chosen_ip is not None and self._selected_adapter()[0] != chosen_ip:
+            messagebox.showerror(APP_NAME, f"La carte reseau {chosen_ip} n'est plus "
+                                           "disponible.\nChoisissez-en une autre.")
+            return
+
+        # En automatique le serveur reste joignable par toutes les cartes ;
+        # une carte choisie limite le partage a celle-ci.
+        if chosen_ip is None:
+            host, ip = "0.0.0.0", get_lan_ip() or "127.0.0.1"
+            prefix = next((entry[2] for entry in self.adapters if entry[1] == ip), 24)
+        else:
+            host = ip = chosen_ip
+            prefix = chosen_prefix
+
+        port = find_free_port(host)
         if port is None:
             messagebox.showerror(APP_NAME, "Aucun port disponible sur cet ordinateur.\n"
                                            "Redemarrez-le puis reessayez.")
@@ -890,18 +1101,20 @@ class App(ttk.Frame):
         self._refresh_zip_options()
         zip_root, zip_subdirs = self.zip_root.get(), self.zip_subdirs.get()
 
-        self.firewall.open(port)          # ouverture automatique, sans question
+        # Regle pare-feu limitee au sous-reseau de la carte reellement utilisee
+        self.firewall.open(port, local_subnet(ip, prefix or 24))
         try:
-            self.server.start(directory, port, zip_root, zip_subdirs)
+            self.server.start(directory, port, host, zip_root, zip_subdirs)
         except OSError as exc:
             self.firewall.close()
             messagebox.showerror(APP_NAME, f"Le partage n'a pas pu demarrer :\n{exc}")
             return
 
         self.port = port
-        ip = get_lan_ip() or "127.0.0.1"
         self.address.set(f"http://{ip}:{port}")
         self._append(f"Partage demarre : {self.address.get()}")
+        if chosen_ip is not None:
+            self._append(f"Limite a la carte {self.adapter_choice.get()}")
         if zip_root or zip_subdirs:
             cibles = []
             if zip_root:
