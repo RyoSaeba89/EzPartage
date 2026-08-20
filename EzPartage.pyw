@@ -50,6 +50,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 APP_NAME = "EzPartage"
+APP_VERSION = "1.0.0"
 RULE_PREFIX = "EzPartage"
 PORT_RANGE = range(8000, 8021)
 
